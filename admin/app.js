@@ -4,7 +4,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   getFirestore, collection, doc, getDoc, setDoc, getDocs, addDoc, updateDoc, deleteDoc,
-  query, where, orderBy, limit, writeBatch, serverTimestamp, Timestamp, getCountFromServer, onSnapshot, deleteField
+  query, where, orderBy, limit, startAfter, writeBatch, serverTimestamp, Timestamp, getCountFromServer, onSnapshot, deleteField
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { CFG } from "./config.js";
 
@@ -28,6 +28,16 @@ const fail = e => { console.error(e); toast(e.message || String(e), true); };
 let cats = [];
 let notices = [];
 let unsubAcks = null;
+let notifyTargetUid = "";
+let aiInboxUnsub = null;
+let aiMessagesUnsub = null;
+let aiCurrentUid = "";
+let aiUsersById = new Map();
+let aiThreads = [];
+let aiLatestMessages = [];
+let aiOlderMessages = [];
+let aiOldestCursor = null;
+let aiHasMore = false;
 
 /* ---------- auth ---------- */
 $("#loginBtn").onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(fail);
@@ -65,14 +75,20 @@ document.addEventListener("click", e => {
     "notice-del": () => delNotice(id),
     "notice-acks": () => showAcks(id),
     "notif-det": () => notifDetails(id),
-    "notif-del": () => delDoc("notification_log", id, "Delete this sent notification record?", viewNotify)
+    "notif-del": () => delDoc("notification_log", id, "Delete this sent notification record?", viewNotify),
+    "user-detail": () => showUserDetail(id),
+    "user-chat": () => toggleUserChat(id, b.dataset.val === "1"),
+    "user-notify": () => { notifyTargetUid = id; $("#dlg").close(); go("notification"); },
+    "ai-open": () => openAiConversation(id),
+    "ai-older": () => loadOlderAiMessages(),
+    "ai-clear": () => clearAiHistory()
   }[act];
   if (run) Promise.resolve(run()).catch(fail);
 });
 
 /* ---------- Router: ?dashboard  ?videos  ?categories  ?notice  ?notification  ?activity ---------- */
 const PAGES = {
-  dashboard: viewDashboard, videos: viewVideos, categories: viewCategories,
+  dashboard: viewDashboard, users: viewUsers, ai: viewAiChats, videos: viewVideos, categories: viewCategories,
   notice: viewNotices, notification: viewNotify, live: viewLive, chat: viewChat, activity: viewActivity, update: viewUpdate
 };
 const ALIAS = { online: "live", updates: "update", notices: "notice", notify: "notification", notifications: "notification", home: "dashboard", category: "categories", video: "videos" };
@@ -82,6 +98,7 @@ const cache = {};
 /* ---------- Realtime: যে পেজে আছেন তার ডেটা বদলালেই নিজে নিজে আপডেট (refresh লাগবে না) ---------- */
 const WATCH = {
   dashboard: () => [collection(db, "videos"), collection(db, "users"), query(collection(db, "presence"), orderBy("lastSeen", "desc"), limit(1)), query(collection(db, "play_logs"), orderBy("startedAt", "desc"), limit(1))],
+  users: () => [collection(db, "users"), collection(db, "chat_access")],
   videos: () => [collection(db, "videos"), collection(db, "categories")],
   categories: () => [collection(db, "categories"), collection(db, "videos")],
   notice: () => [collection(db, "notices")],
@@ -217,6 +234,261 @@ async function viewDashboard() {
         ${sess ? sess.docs.map(d => d.data()).map(x => `<div class="prow"><div><b>${esc(x.name || x.email || "—")}</b><br><span class="muted">${esc(fmt(x.startedAt))} • ${dur(x.activeMs)} • ${esc(x.versionName || "")}</span></div></div>`).join("") || '<p class="muted">—</p>' : '<p class="muted">—</p>'}
       </div>
     </div>`;
+}
+
+/* ---------- Users: profile and app-managed likes, saved songs and playlists ---------- */
+async function viewUsers() {
+  const my = runId;
+  const [us, vs, access] = await Promise.all([
+    getDocs(collection(db, "users")),
+    getDocs(collection(db, "videos")),
+    getDocs(collection(db, "chat_access"))
+  ]);
+  const users = us.docs.map(d => ({ uid: d.id, ...d.data() }))
+    .sort((a, b) => String(a.name || a.email || a.uid).localeCompare(String(b.name || b.email || b.uid)));
+  const videos = Object.fromEntries(vs.docs.map(d => [d.id, d.data().title || d.id]));
+  const enabled = new Set(access.docs.filter(d => d.data().enabled === true).map(d => d.id));
+  window.__users = users;
+  window.__userVideos = videos;
+  window.__userChatAccess = enabled;
+  if (my !== runId) return;
+
+  const list = value => Array.isArray(value) ? value.filter(x => typeof x === "string") : [];
+  const playlists = u => u.playlists && typeof u.playlists === "object" && !Array.isArray(u.playlists)
+    ? Object.entries(u.playlists).filter(([name]) => typeof name === "string")
+    : [];
+  const totalLikes = users.reduce((n, u) => n + list(u.likedVideos).length, 0);
+  const totalSaved = users.reduce((n, u) => n + list(u.savedVideos).length, 0);
+  const totalPlaylists = users.reduce((n, u) => n + playlists(u).length, 0);
+  const name = u => u.name || u.email || u.uid;
+
+  $("#view").innerHTML = `
+    <div class="bar"><div><h2>Users</h2><span class="muted">App users, profile ও তাদের music-library তালিকা</span></div>
+      <input id="userQ" placeholder="নাম, email বা UID খুঁজুন" aria-label="Search users"></div>
+    <div class="stats user-stats">
+      <div class="stat"><em>👥</em><b>${users.length}</b><span>Users</span></div>
+      <div class="stat"><em>❤️</em><b>${totalLikes}</b><span>Liked songs</span></div>
+      <div class="stat"><em>🔖</em><b>${totalSaved}</b><span>Saved songs</span></div>
+      <div class="stat"><em>♫</em><b>${totalPlaylists}</b><span>Playlists</span></div>
+    </div>
+    <div class="tablewrap user-table"><table><thead><tr><th>User</th><th>Music library</th><th>Last login</th><th>Private chat</th><th>Actions</th></tr></thead>
+      <tbody id="userRows"></tbody></table></div>`;
+
+  const draw = () => {
+    const q = $("#userQ").value.trim().toLowerCase();
+    const hit = u => !q || [u.name, u.email, u.uid].some(v => String(v || "").toLowerCase().includes(q));
+    $("#userRows").innerHTML = users.filter(hit).map(u => {
+      const liked = list(u.likedVideos).length, saved = list(u.savedVideos).length;
+      const count = playlists(u).length, hasChat = enabled.has(u.uid);
+      return `<tr><td>${u.photoUrl ? `<img class="ava" src="${esc(u.photoUrl)}" alt="" referrerpolicy="no-referrer">` : ""}
+        <b>${esc(name(u))}</b><br><span class="muted">${esc(u.email || u.uid)}</span></td>
+        <td><span class="tag">❤️ ${liked}</span> <span class="tag">🔖 ${saved}</span> <span class="tag">♫ ${count}</span></td>
+        <td class="muted">${esc(fmt(u.lastLoginAt))}</td>
+        <td><span class="tag ${hasChat ? "on" : "off"}">${hasChat ? "Enabled" : "Off"}</span></td>
+        <td class="actions"><button class="sm" data-act="user-detail" data-id="${esc(u.uid)}">Details</button>
+          <button class="sm" data-act="user-chat" data-id="${esc(u.uid)}" data-val="${hasChat ? 0 : 1}">${hasChat ? "Disable chat" : "Enable chat"}</button>
+          <button class="sm" data-act="user-notify" data-id="${esc(u.uid)}">Notify</button></td></tr>`;
+    }).join("") || `<tr><td colspan="5" class="muted">${q ? "কোনো user মেলেনি" : "কোনো user নেই"}</td></tr>`;
+  };
+  $("#userQ").oninput = draw;
+  draw();
+}
+
+function showUserDetail(uid) {
+  const user = (window.__users || []).find(u => u.uid === uid);
+  if (!user) return;
+  const videos = window.__userVideos || {};
+  const ids = value => Array.isArray(value) ? value.filter(x => typeof x === "string") : [];
+  const trackList = values => values.length
+    ? `<ul>${values.map(id => `<li>${esc(videos[id] || "গানটি আর নেই")} <span class="muted">${esc(id)}</span></li>`).join("")}</ul>`
+    : `<p class="muted">কোনো গান নেই</p>`;
+  const playlists = user.playlists && typeof user.playlists === "object" && !Array.isArray(user.playlists)
+    ? Object.entries(user.playlists).filter(([name]) => typeof name === "string")
+    : [];
+  const chatEnabled = window.__userChatAccess?.has(uid) === true;
+  const d = $("#dlg");
+  d.innerHTML = `
+    <div class="user-detail">
+      <div class="user-heading">${user.photoUrl ? `<img class="user-photo" src="${esc(user.photoUrl)}" alt="" referrerpolicy="no-referrer">` : ""}
+        <div><h3>${esc(user.name || user.email || uid)}</h3><span class="muted">${esc(user.email || "Email unavailable")}</span></div></div>
+      <div class="user-meta"><div><small>UID</small><code>${esc(uid)}</code></div>
+        <div><small>Joined</small><span>${esc(fmt(user.createdAt))}</span></div>
+        <div><small>Last login</small><span>${esc(fmt(user.lastLoginAt))}</span></div></div>
+      <div class="user-list-section"><h4>❤️ Liked songs (${ids(user.likedVideos).length})</h4>${trackList(ids(user.likedVideos))}</div>
+      <div class="user-list-section"><h4>🔖 Saved songs (${ids(user.savedVideos).length})</h4>${trackList(ids(user.savedVideos))}</div>
+      <div class="user-list-section"><h4>♫ Playlists (${playlists.length})</h4>
+        ${playlists.map(([title, tracks]) => `<details><summary>${esc(title)} <span class="muted">(${ids(tracks).length})</span></summary>${trackList(ids(tracks))}</details>`).join("") || '<p class="muted">কোনো playlist নেই</p>'}</div>
+      <p class="muted user-readonly">এগুলো user-এর personal library; এখানে শুধু দেখা যাবে। গান/playlist user app থেকেই পরিবর্তন করবে।</p>
+      <div class="row end"><button class="ghost" data-act="user-chat" data-id="${esc(uid)}" data-val="${chatEnabled ? 0 : 1}">${chatEnabled ? "Private chat বন্ধ করুন" : "Private chat চালু করুন"}</button>
+        <button class="ghost" data-act="user-notify" data-id="${esc(uid)}">Notification পাঠান</button>
+        <button class="primary" id="userClose">Close</button></div>
+    </div>`;
+  $("#userClose", d).onclick = () => d.close();
+  d.showModal();
+}
+
+async function toggleUserChat(uid, enabled) {
+  if (!enabled && !confirm("এই user-এর private chat access বন্ধ করবেন?")) return;
+  await setDoc(doc(db, "chat_access", uid), { enabled, updatedAt: serverTimestamp() });
+  $("#dlg").close();
+  toast(enabled ? "Private chat চালু হয়েছে" : "Private chat বন্ধ হয়েছে");
+  await viewUsers();
+}
+
+/* ---------- Cat AI conversations: admin-only user inbox ---------- */
+async function viewAiChats() {
+  const my = runId;
+  aiCurrentUid = "";
+  const us = await getDocs(collection(db, "users"));
+  if (my !== runId) return;
+  aiUsersById = new Map(us.docs.map(d => [d.id, { uid: d.id, ...d.data() }]));
+  $("#view").innerHTML = `
+    <div class="bar"><div><h2>Cat AI Chats</h2><span class="muted">User অনুযায়ী conversation · realtime · admin মুছা পর্যন্ত history থাকবে</span></div></div>
+    <div class="ai-messenger">
+      <aside class="ai-inbox"><div class="ai-inbox-head"><b>Conversations</b><input id="aiSearch" placeholder="User খুঁজুন" aria-label="Search AI conversations"></div>
+        <div id="aiInbox" class="ai-inbox-list"><p class="muted">Loading…</p></div></aside>
+      <section class="ai-thread">
+        <header class="ai-thread-head"><div><b id="aiThreadTitle">কথোপকথন বাছুন</b><div id="aiThreadSub" class="muted">User-এর AI chat এখানে দেখা যাবে</div></div>
+          <button id="aiClear" class="sm danger" data-act="ai-clear" hidden>Clear chat</button></header>
+        <div id="aiMessages" class="ai-messages"><p class="muted">বাম পাশ থেকে user বাছুন</p></div>
+      </section>
+    </div>`;
+
+  const paintInbox = () => {
+    const box = $("#aiInbox");
+    if (!box) return;
+    const q = ($("#aiSearch")?.value || "").trim().toLowerCase();
+    const rows = aiThreads.filter(t => {
+      const u = aiUsersById.get(t.uid) || {};
+      return !q || [u.name, u.email, t.uid].some(v => String(v || "").toLowerCase().includes(q));
+    });
+    box.innerHTML = rows.map(t => {
+      const u = aiUsersById.get(t.uid) || {};
+      const person = u.name || u.email || t.uid;
+      return `<button class="ai-thread-item ${t.uid === aiCurrentUid ? "active" : ""}" data-act="ai-open" data-id="${esc(t.uid)}">
+        ${u.photoUrl ? `<img src="${esc(u.photoUrl)}" alt="" referrerpolicy="no-referrer">` : '<span class="ai-avatar">🐱</span>'}
+        <span class="ai-thread-copy"><b>${esc(person)}</b><small>${esc(u.email || t.uid)}</small>
+          <span>${esc(t.lastRole === "user" ? "User: " : "Cat AI: ")}${esc(t.lastMessage || "")}</span></span>
+        <time>${esc(fmt(t.lastMessageAt))}</time></button>`;
+    }).join("") || `<p class="muted ai-empty">${q ? "কোনো user মেলেনি" : "এখনো কোনো AI conversation নেই"}</p>`;
+  };
+  $("#aiSearch").oninput = paintInbox;
+
+  aiInboxUnsub = onSnapshot(
+    query(collection(db, "cat_ai_chats"), orderBy("lastMessageAt", "desc"), limit(100)),
+    snap => {
+      aiThreads = snap.docs.map(d => ({ uid: d.id, ...d.data() }));
+      paintInbox();
+      if (aiCurrentUid && !aiThreads.some(t => t.uid === aiCurrentUid)) {
+        aiMessagesUnsub?.(); aiMessagesUnsub = null;
+        aiCurrentUid = "";
+        $("#aiClear").hidden = true;
+        $("#aiThreadTitle").textContent = "কথোপকথন বাছুন";
+        $("#aiThreadSub").textContent = "User-এর AI chat এখানে দেখা যাবে";
+        $("#aiMessages").innerHTML = '<p class="muted">বাম পাশ থেকে user বাছুন</p>';
+      } else if (!aiCurrentUid && aiThreads.length) {
+        openAiConversation(aiThreads[0].uid);
+      }
+    },
+    fail
+  );
+  unsubAcks = () => {
+    aiInboxUnsub?.(); aiInboxUnsub = null;
+    aiMessagesUnsub?.(); aiMessagesUnsub = null;
+  };
+}
+
+function openAiConversation(uid) {
+  const thread = aiThreads.find(t => t.uid === uid);
+  if (!thread) return;
+  aiMessagesUnsub?.(); aiMessagesUnsub = null;
+  aiCurrentUid = uid;
+  aiLatestMessages = [];
+  aiOlderMessages = [];
+  aiOldestCursor = null;
+  aiHasMore = false;
+  const user = aiUsersById.get(uid) || {};
+  $("#aiThreadTitle").textContent = user.name || user.email || uid;
+  $("#aiThreadSub").textContent = user.email || uid;
+  $("#aiClear").hidden = false;
+  $("#aiMessages").innerHTML = '<p class="muted">Loading messages…</p>';
+  paintAiInbox();
+
+  aiMessagesUnsub = onSnapshot(
+    query(collection(db, "cat_ai_chats", uid, "messages"), orderBy("createdAt", "desc"), limit(100)),
+    snap => {
+      const box = $("#aiMessages");
+      if (!box || aiCurrentUid !== uid) return;
+      const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+      aiLatestMessages = snap.docs;
+      aiOldestCursor = snap.docs.at(-1) || null;
+      aiHasMore = snap.size === 100;
+      renderAiMessages(stick);
+    },
+    fail
+  );
+}
+
+function renderAiMessages(stickToBottom = false) {
+  const box = $("#aiMessages");
+  if (!box) return;
+  const docs = new Map([...aiOlderMessages, ...aiLatestMessages].map(d => [d.id, d]));
+  const rows = [...docs.values()].sort((a, b) => {
+    const at = a.data().createdAt?.toMillis?.() || 0;
+    const bt = b.data().createdAt?.toMillis?.() || 0;
+    return at - bt || a.id.localeCompare(b.id);
+  });
+  box.innerHTML = `${aiHasMore ? '<button class="ghost sm ai-load-older" data-act="ai-older">আগের message দেখুন</button>' : ""}
+    ${rows.map(d => {
+      const m = d.data(), mine = m.role === "user";
+      return `<article class="ai-message ${mine ? "from-user" : "from-cat"}">
+        <div class="ai-message-role">${mine ? "User" : "Cat AI"}</div>
+        <div class="ai-message-text">${esc(m.text)}</div><time>${esc(fmt(m.createdAt))}</time></article>`;
+    }).join("") || '<p class="muted">এই conversation-এ এখনো কোনো message নেই</p>'}`;
+  if (stickToBottom) box.scrollTop = box.scrollHeight;
+}
+
+async function loadOlderAiMessages() {
+  if (!aiCurrentUid || !aiOldestCursor || !aiHasMore) return;
+  const uid = aiCurrentUid;
+  const box = $("#aiMessages");
+  if (!box) return;
+  const oldHeight = box.scrollHeight, oldTop = box.scrollTop;
+  const older = await getDocs(query(
+    collection(db, "cat_ai_chats", uid, "messages"),
+    orderBy("createdAt", "desc"), startAfter(aiOldestCursor), limit(100)
+  ));
+  if (aiCurrentUid !== uid) return;
+  aiOlderMessages = [...aiOlderMessages, ...older.docs];
+  aiOldestCursor = older.docs.at(-1) || aiOldestCursor;
+  aiHasMore = older.size === 100;
+  renderAiMessages();
+  box.scrollTop = oldTop + box.scrollHeight - oldHeight;
+}
+
+async function clearAiHistory() {
+  const uid = aiCurrentUid;
+  if (!uid || !confirm("এই user-এর সম্পূর্ণ Cat AI chat history মুছে ফেলবেন?")) return;
+  aiMessagesUnsub?.(); aiMessagesUnsub = null;
+  const messages = collection(db, "cat_ai_chats", uid, "messages");
+  while (true) {
+    const snap = await getDocs(query(messages, limit(400)));
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    snap.docs.forEach(d => batch.delete(d.ref));
+    await batch.commit();
+  }
+  await deleteDoc(doc(db, "cat_ai_chats", uid));
+  aiCurrentUid = "";
+  aiLatestMessages = [];
+  aiOlderMessages = [];
+  aiOldestCursor = null;
+  aiHasMore = false;
+  if ($("#aiThreadTitle")) $("#aiThreadTitle").textContent = "কথোপকথন মুছে ফেলা হয়েছে";
+  if ($("#aiThreadSub")) $("#aiThreadSub").textContent = "নতুন message এলে এখানে দেখা যাবে";
+  if ($("#aiClear")) $("#aiClear").hidden = true;
+  if ($("#aiMessages")) $("#aiMessages").innerHTML = '<p class="muted">এই chat history মুছে ফেলা হয়েছে</p>';
+  toast("Cat AI chat history মুছে ফেলা হয়েছে");
 }
 
 /* ---------- categories ---------- */
@@ -551,6 +823,8 @@ async function viewActivity() {
 /* ---------- Notify (push notification — all users / নির্দিষ্ট user) ---------- */
 async function viewNotify() {
   const my = runId;
+  const initialTarget = notifyTargetUid;
+  notifyTargetUid = "";
   const [us, rs, tpl] = await Promise.all([
     getDocs(collection(db, "users")),
     getDocs(query(collection(db, "notification_log"), orderBy("createdAt", "desc"), limit(30))),
@@ -585,7 +859,7 @@ async function viewNotify() {
         <label>Send to</label>
         <select name="target">
           <option value="all">সবাইকে (All users)</option>
-          ${users.map(u => `<option value="${esc(u.uid)}">${esc(u.name || u.email || u.uid)}</option>`).join("")}
+          ${users.map(u => `<option value="${esc(u.uid)}" ${u.uid === initialTarget ? "selected" : ""}>${esc(u.name || u.email || u.uid)}</option>`).join("")}
         </select>
         <div class="row end"><button class="primary" type="submit">Send</button></div>
       </form>

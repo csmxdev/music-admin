@@ -35,6 +35,7 @@ jobs:
           CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
           CLOUDINARY_UPLOAD_PRESET: ${{ secrets.CLOUDINARY_UPLOAD_PRESET }}
           NOTIFY_WORKER_URL: ${{ secrets.NOTIFY_WORKER_URL }}
+          NOTIFY_WORKER_BACKUP_URL: ${{ secrets.NOTIFY_WORKER_BACKUP_URL }}
         run: |
           test -f tools/firebase-setup.mjs || { echo "::error::tools/firebase-setup.mjs আপলোড করা হয়নি"; exit 1; }
           DOMAIN="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]').github.io"

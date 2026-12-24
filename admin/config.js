@@ -10,5 +10,6 @@ export const CFG = {
   cloudinaryCloudName: "",
   cloudinaryUploadPreset: "",
   // push-notify-worker/ ডিপ্লয় করার পর তার URL — GitHub Secret NOTIFY_WORKER_URL থেকে deploy-এর সময় বসে
-  notifyWorkerUrl: "https://csm-music-notify.csm-mohasin.workers.dev"
+  notifyWorkerUrl: "https://csm-music-notify.csm-mohasin.workers.dev",
+  notifyWorkerBackupUrl: ""
 };

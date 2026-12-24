@@ -292,20 +292,44 @@ const togglePub = async (id, val) => {
  * target: "all" অথবা নির্দিষ্ট user-এর uid। সফল হলে শুধু history-র জন্য notification_log-এ একটা রেকর্ড রাখে।
  */
 async function sendPush(target, title, body, auto = false, extra = {}) {
-  if (!CFG.notifyWorkerUrl) {
-    throw new Error("notifyWorkerUrl config.js তে সেট নেই — push-notify-worker/README.md অনুযায়ী Worker deploy করে GitHub Secret NOTIFY_WORKER_URL বসান");
+  const workerUrls = [...new Set([CFG.notifyWorkerUrl, CFG.notifyWorkerBackupUrl].filter(Boolean))];
+  if (workerUrls.length === 0) {
+    throw new Error("notifyWorkerUrl config.js তে সেট নেই — Worker deploy করে GitHub Secret NOTIFY_WORKER_URL বসান");
   }
   const idToken = await auth.currentUser.getIdToken();
   const { chat, ...ex } = extra;                              // chat=true: chat এর আড়ালের alert (লগে যায় না)
   extra = ex;
   const logRef = doc(collection(db, "notification_log"));   // id আগেই — app এই id দিয়ে delivered/opened লেখে
-  const r = await fetch(CFG.notifyWorkerUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ idToken, target, title, body, nid: (chat ? "chat_" : "") + logRef.id, ...extra })
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok || j.error) throw new Error(j.error || "Notification পাঠানো যায়নি");
+  const payload = JSON.stringify({ idToken, target, title, body, nid: (chat ? "chat_" : "") + logRef.id, ...extra });
+  let lastError;
+  for (let i = 0; i < workerUrls.length; i++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const r = await fetch(workerUrls[i], {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: payload,
+        signal: controller.signal
+      });
+      const responseText = await r.text();
+      let j;
+      try {
+        j = JSON.parse(responseText);
+      } catch {
+        throw new Error(`Notification Worker returned invalid JSON (HTTP ${r.status})`);
+      }
+      if (!r.ok || j.error) throw new Error(j.error || `Notification Worker returned HTTP ${r.status}`);
+      lastError = null;
+      break;
+    } catch (error) {
+      lastError = error;
+      if (i < workerUrls.length - 1) console.warn("Primary notification Worker failed; trying backup.");
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  if (lastError) throw lastError;
   if (chat) return;
   await setDoc(logRef, {
     title, body, target, auto, videoId: extra.videoId || null, createdAt: serverTimestamp(), createdBy: auth.currentUser.uid

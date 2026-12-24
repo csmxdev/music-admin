@@ -32,6 +32,7 @@ let notifyTargetUid = "";
 let aiInboxUnsub = null;
 let aiMessagesUnsub = null;
 let aiCurrentUid = "";
+let paintAiInbox = () => {};
 let aiUsersById = new Map();
 let aiThreads = [];
 let aiLatestMessages = [];
@@ -375,6 +376,7 @@ async function viewAiChats() {
     }).join("") || `<p class="muted ai-empty">${q ? "কোনো user মেলেনি" : "এখনো কোনো AI conversation নেই"}</p>`;
   };
   $("#aiSearch").oninput = paintInbox;
+  paintAiInbox = paintInbox;
 
   aiInboxUnsub = onSnapshot(
     query(collection(db, "cat_ai_chats"), orderBy("lastMessageAt", "desc"), limit(100)),

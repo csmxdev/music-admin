@@ -38,6 +38,7 @@ let aiLatestMessages = [];
 let aiOlderMessages = [];
 let aiOldestCursor = null;
 let aiHasMore = false;
+let aiMessagesTimer = null;
 
 /* ---------- auth ---------- */
 $("#loginBtn").onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(fail);
@@ -81,7 +82,8 @@ document.addEventListener("click", e => {
     "user-notify": () => { notifyTargetUid = id; $("#dlg").close(); go("notification"); },
     "ai-open": () => openAiConversation(id),
     "ai-older": () => loadOlderAiMessages(),
-    "ai-clear": () => clearAiHistory()
+    "ai-clear": () => clearAiHistory(),
+    "ai-retry": () => openAiConversation(id || aiCurrentUid)
   }[act];
   if (run) Promise.resolve(run()).catch(fail);
 });
@@ -390,11 +392,16 @@ async function viewAiChats() {
         openAiConversation(aiThreads[0].uid);
       }
     },
-    fail
+    error => {
+      fail(error);
+      const box = $("#aiInbox");
+      if (box) box.innerHTML = `<p class="ai-load-error">Conversation list load হয়নি (${esc(error.code || "error")})। Firebase Rules ও admin access পরীক্ষা করে refresh করুন।</p>`;
+    }
   );
   unsubAcks = () => {
     aiInboxUnsub?.(); aiInboxUnsub = null;
     aiMessagesUnsub?.(); aiMessagesUnsub = null;
+    clearTimeout(aiMessagesTimer);
   };
 }
 
@@ -402,6 +409,7 @@ function openAiConversation(uid) {
   const thread = aiThreads.find(t => t.uid === uid);
   if (!thread) return;
   aiMessagesUnsub?.(); aiMessagesUnsub = null;
+  clearTimeout(aiMessagesTimer);
   aiCurrentUid = uid;
   aiLatestMessages = [];
   aiOlderMessages = [];
@@ -419,14 +427,32 @@ function openAiConversation(uid) {
     snap => {
       const box = $("#aiMessages");
       if (!box || aiCurrentUid !== uid) return;
+      clearTimeout(aiMessagesTimer);
       const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
       aiLatestMessages = snap.docs;
       aiOldestCursor = snap.docs.at(-1) || null;
       aiHasMore = snap.size === 100;
       renderAiMessages(stick);
     },
-    fail
+    error => {
+      clearTimeout(aiMessagesTimer);
+      if (aiCurrentUid !== uid || !$("#aiMessages")) return;
+      console.error("Cat AI message listener failed", error);
+      const code = error.code || "unknown";
+      const hint = code === "permission-denied"
+        ? "Firestore Rules-এ cat_ai_chats/{uid}/messages read permission আছে কি না এবং এই admin UID admins collection-এ আছে কি না দেখুন।"
+        : "Internet connection পরীক্ষা করে আবার চেষ্টা করুন।";
+      $("#aiMessages").innerHTML = `<div class="ai-load-error"><b>Message load হয়নি (${esc(code)})</b><br>${esc(hint)}
+        <button class="ghost sm" data-act="ai-retry" data-id="${esc(uid)}">আবার চেষ্টা</button></div>`;
+      toast(`Cat AI chat load failed: ${error.message || code}`, true);
+    }
   );
+  aiMessagesTimer = setTimeout(() => {
+    if (aiCurrentUid === uid && $("#aiMessages")?.textContent.includes("Loading messages")) {
+      $("#aiMessages").innerHTML = `<div class="ai-load-error">১০ সেকেন্ডেও Firestore response আসেনি। Network বা Rules পরীক্ষা করে আবার চেষ্টা করুন।
+        <button class="ghost sm" data-act="ai-retry" data-id="${esc(uid)}">আবার চেষ্টা</button></div>`;
+    }
+  }, 10_000);
 }
 
 function renderAiMessages(stickToBottom = false) {
@@ -480,6 +506,7 @@ async function clearAiHistory() {
   }
   await deleteDoc(doc(db, "cat_ai_chats", uid));
   aiCurrentUid = "";
+  clearTimeout(aiMessagesTimer);
   aiLatestMessages = [];
   aiOlderMessages = [];
   aiOldestCursor = null;

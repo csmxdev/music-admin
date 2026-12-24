@@ -162,6 +162,8 @@ button.primary { box-shadow:0 4px 16px #ff003c44; }
 .ai-thread-copy small,.ai-thread-copy > span,.ai-thread-item time { color:var(--muted); font-size:11px; }
 .ai-thread-item time { align-self:flex-start; flex:none; }
 .ai-empty { padding:14px; }
+.ai-load-error { align-self:center; max-width:560px; margin:auto; padding:16px; border:1px solid #6b2635; border-radius:12px; background:#241218; color:#ffb6c4; line-height:1.6; }
+.ai-load-error button { display:block; margin-top:12px; }
 .ai-thread { min-width:0; display:flex; flex-direction:column; }
 .ai-thread-head { min-height:62px; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; border-bottom:1px solid var(--line); }
 .ai-thread-head .muted { font-size:12px; }

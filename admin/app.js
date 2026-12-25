@@ -92,7 +92,7 @@ document.addEventListener("click", e => {
 /* ---------- Router: ?dashboard  ?videos  ?categories  ?notice  ?notification  ?activity ---------- */
 const PAGES = {
   dashboard: viewDashboard, users: viewUsers, ai: viewAiChats, videos: viewVideos, categories: viewCategories,
-  notice: viewNotices, notification: viewNotify, live: viewLive, chat: viewChat, activity: viewActivity, update: viewUpdate
+  notice: viewNotices, notification: viewNotify, live: viewLive, chat: viewChat, activity: viewActivity, update: viewUpdate, about: viewAbout
 };
 const ALIAS = { online: "live", updates: "update", notices: "notice", notify: "notification", notifications: "notification", home: "dashboard", category: "categories", video: "videos" };
 let runId = 0;
@@ -152,7 +152,7 @@ function go(tab, push = true) {
   const view = $("#view");
   const my = ++runId;
   // আগে দেখা পেজ হলে সাথে সাথে দেখাও (lag নেই), পেছনে নতুন ডেটা এনে বদলে দাও
-  if (cache[tab]) { view.innerHTML = cache[tab]; view.classList.add("stale"); }
+  if (cache[tab] && tab !== "about") { view.innerHTML = cache[tab]; view.classList.add("stale"); }
   else { view.innerHTML = SKELETON; view.classList.add("stale"); }
   window.scrollTo(0, 0);
   stopWatch();
@@ -183,6 +183,31 @@ function openForm(title, html, onSubmit) {
 async function delDoc(col, id, msg, refresh) {
   if (!confirm(msg)) return;
   await deleteDoc(doc(db, col, id)); toast("Deleted"); refresh();
+}
+
+/* ---------- App / Developer information ---------- */
+const ABOUT_DEFAULT = {
+  app: "- App Name: CSM Music Library\n- Version: {version}\n- Development Date: 05 September 2024\n- Price: Free\n- Developer: CSM Mohasin Alam",
+  developer: "CSM Mohasin Alam is an {age}-year-old Bangladeshi frontend web developer, UI/UX designer, and student based in Arpara, Magura District, Bangladesh. Born on February 3, 2008, he has shipped over 20 projects since beginning his self-taught programming journey in 2022.\n\n# Personal & Educational Background\n- Full Name: CSM Mohasin Alam\n- Date of Birth: February 3, 2008 (age {age})\n- Location & Nationality: Arpara, Magura District, Khulna Division, Bangladesh\n- Education: Student at Arpara Sadar Alim Madrasah (Alim 2nd Year, 2020–present)\n- Languages: Bangla and English\n- Leadership & Activities: Held a leadership role with Bangladesh Islami Chhatra Shibir (Arpara Union, 2020–2022) and creates technology and programming content online.\n\n# Technical Skills\n- Frontend Development: HTML, CSS, JavaScript, and React.js\n- Backend & Databases: Python, PHP, Firebase, and MySQL\n- Programming & Cloud Tools: C, C++, and Cloudflare Workers\n- UI/UX & Graphic Design: UI/UX design, Figma, Sketch, and Adobe Photoshop\n\n# Experience & Key Projects\n- Student Developer: Active at Arpara Sadar Alim Madrasah (2022–present), starting his coding journey on a basic feature phone (Symphony D54+).\n- Freelance Developer: Worked as a self-employed web developer in Bangladesh (2023–2024).\n- Notable Projects: CSM Mohasin Alam Portfolio, Firebase Chatbot v2, Firebase Real-Time Tracker, AI-Powered Chatbot, Magic Portfolio Template, and Mohasin's AI Assistant.\n\n# Online Profiles & Contact\n- Portfolio Website: csm.mohasin.bro.bd (also mohasin.bro.bd) | https://csm.mohasin.bro.bd\n- GitHub: csmxdev (42 public repositories) | https://github.com/csmxdev\n- LinkedIn: CSM Mohasin Alam\n- CodePen: CSM Mohasin Alam\n- Social Media: Facebook, YouTube, TikTok, and About.me: CSM Mohasin Alam\n- Phone: +880 1625891245 | tel:+8801625891245"
+};
+async function viewAbout() {
+  const my = runId;
+  const snap = await getDoc(doc(db, "settings", "aboutInfo"));
+  if (my !== runId) return;
+  const data = snap.exists() ? snap.data() : {};
+  const box = (key, label) => `<p><b>${label}</b></p><textarea id="about-${key}" rows="${key === "app" ? 8 : 22}" style="width:100%;max-width:none">${esc(data[key] || ABOUT_DEFAULT[key])}</textarea>`;
+  $("#view").innerHTML = `<div class="bar"><h2>About Info</h2></div>
+    <p class="muted"># শিরোনাম &nbsp;·&nbsp; - Label: value | https://link &nbsp;·&nbsp; {age} ও {version} নিজে বসবে</p>
+    ${box("app", "App Information")}${box("developer", "Developer Information")}
+    <p><button class="primary" id="aboutSave">Save</button> <button class="ghost" id="aboutReset">Default ফিরিয়ে আনুন</button></p>`;
+  $("#aboutSave").onclick = () => setDoc(doc(db, "settings", "aboutInfo"), {
+    app: $("#about-app").value, developer: $("#about-developer").value, updatedAt: serverTimestamp()
+  }).then(() => { delete cache.about; toast("Saved"); }).catch(fail);
+  $("#aboutReset").onclick = () => {
+    $("#about-app").value = ABOUT_DEFAULT.app;
+    $("#about-developer").value = ABOUT_DEFAULT.developer;
+    toast("Default বসেছে, এবার Save চাপুন");
+  };
 }
 
 /* ---------- dashboard ---------- */
